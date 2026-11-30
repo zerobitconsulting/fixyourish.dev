@@ -1,177 +1,114 @@
 name: 'CI - Test, Lint & Build'
 
+# Only GitHub-owned actions pinned to full commit SHAs: the repository allows
+# GitHub-owned and verified actions only, and anything else ends the run in
+# startup_failure. scripts/ci/workflow-policy.mjs enforces this.
+
 on:
   push:
     branches: ['main', 'master', 'develop', 'claude/*']
   pull_request:
     branches: ['main', 'master', 'develop']
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  lint:
-    name: Super Linter
+  workflow-policy:
+    name: Workflow Policy
     runs-on: ubuntu-latest
-
-    permissions:
-      contents: read
-      packages: read
-      statuses: write
-
+    timeout-minutes: 5
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
-
-      - name: Super-Linter
-        uses: super-linter/super-linter@v7
-        env:
-          VALIDATE_ALL_CODEBASE: false
-          DEFAULT_BRANCH: main
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VALIDATE_JAVASCRIPT_ES: true
-          VALIDATE_TYPESCRIPT_ES: true
-          VALIDATE_CSS: true
-          VALIDATE_HTML: true
-          VALIDATE_JSON: true
-          VALIDATE_MARKDOWN: true
-          FILTER_REGEX_EXCLUDE: '.*/(node_modules|.svelte-kit|build|dist)/.*'
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: node scripts/ci/workflow-policy.mjs .github/workflows
 
   test:
     name: Unit Tests & Coverage
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: lts/*
-          cache: pnpm
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
 
-      - name: Run type checking
+      # pnpm comes from the packageManager field via Corepack. Third-party
+      # setup actions are blocked by this repository's allowed-actions policy.
+      - name: Enable pnpm
+        run: corepack enable
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Type check
         run: pnpm run check
 
-      - name: Run linting
+      - name: Lint
         run: pnpm run lint
 
-      - name: Run tests with coverage
+      # Coverage thresholds (70%) are enforced by vitest in vite.config.ts.
+      - name: Tests with coverage
         run: pnpm run test:coverage
 
-      - name: Check coverage thresholds
-        run: |
-          if [ ! -f coverage/coverage-summary.json ]; then
-            echo "Coverage report not found!"
-            exit 1
-          fi
-
-          LINES=$(jq '.total.lines.pct' coverage/coverage-summary.json)
-          STATEMENTS=$(jq '.total.statements.pct' coverage/coverage-summary.json)
-          FUNCTIONS=$(jq '.total.functions.pct' coverage/coverage-summary.json)
-          BRANCHES=$(jq '.total.branches.pct' coverage/coverage-summary.json)
-
-          echo "Coverage Results:"
-          echo "  Lines:      $LINES%"
-          echo "  Statements: $STATEMENTS%"
-          echo "  Functions:  $FUNCTIONS%"
-          echo "  Branches:   $BRANCHES%"
-
-          THRESHOLD=70
-          FAILED=0
-
-          for METRIC in "$LINES" "$STATEMENTS" "$FUNCTIONS" "$BRANCHES"; do
-            if (( $(echo "$METRIC < $THRESHOLD" | bc -l) )); then
-              echo "❌ Coverage ($METRIC%) is below threshold ($THRESHOLD%)"
-              FAILED=1
-            fi
-          done
-
-          if [ $FAILED -eq 1 ]; then
-            echo "Coverage check failed!"
-            exit 1
-          fi
-
-          echo "✅ All coverage thresholds met!"
-
-      - name: Upload coverage reports
-        uses: codecov/codecov-action@v5
+      - name: Upload coverage report
         if: always()
-        with:
-          files: ./coverage/lcov.info
-          flags: unittests
-          name: codecov-fixyourish
-          fail_ci_if_error: false
-
-      - name: Upload coverage artifact
-        uses: actions/upload-artifact@v4
-        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage-report
           path: coverage/
+          retention-days: 7
 
   build:
-    name: Build & Verify
+    name: Build & Preview Smoke
     runs-on: ubuntu-latest
-    needs: [lint, test]
-
+    timeout-minutes: 15
+    needs: [workflow-policy, test]
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: lts/*
-          cache: pnpm
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
 
-      - name: Build application
+      # pnpm comes from the packageManager field via Corepack. Third-party
+      # setup actions are blocked by this repository's allowed-actions policy.
+      - name: Enable pnpm
+        run: corepack enable
+
+      - run: pnpm install --frozen-lockfile
+
+      # Same build command as vercel.json, with the Vercel adapter.
+      - name: Production build
         run: pnpm run build
 
-      - name: Check build artifacts
-        run: |
-          if [ ! -d ".svelte-kit/output" ]; then
-            echo "Build output not found!"
-            exit 1
-          fi
-          echo "✅ Build completed successfully!"
+      - name: Check build output
+        run: test -d .vercel/output && test -d .svelte-kit/output
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-output
-          path: .svelte-kit/output/
+      - name: Preview smoke test
+        run: node scripts/ci/smoke-preview.mjs
 
-  security-summary:
-    name: Security Summary
+  ci-required:
+    name: ci-required
     runs-on: ubuntu-latest
-    needs: [lint, test, build]
+    needs: [workflow-policy, test, build]
     if: always()
-
     steps:
-      - name: Check job results
+      - name: All CI jobs passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "Lint:  ${{ needs.lint.result }}"
-          echo "Test:  ${{ needs.test.result }}"
-          echo "Build: ${{ needs.build.result }}"
-
-          if [ "${{ needs.lint.result }}" != "success" ] || \
-             [ "${{ needs.test.result }}" != "success" ] || \
-             [ "${{ needs.build.result }}" != "success" ]; then
-            echo "❌ Pipeline failed - checks did not pass"
-            exit 1
-          fi
-
-          echo "✅ All checks passed!"
+          echo "results: $RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
